@@ -25,7 +25,7 @@ async function iconAssets(html, addAsset, iconDirectory) {
     const subset = await subsetFont(await readFile(join(directory, `${family}.woff2`)), glyphs, { targetFormat: 'woff2' });
     const asset = addAsset(`phosphor-${weight}.woff2`, subset);
     const baseRule = css.match(new RegExp(`\\.${selector}\\s*\\{[^}]+\\}`))[0];
-    styles.push(`@font-face{font-family:"${family}";src:url("${asset}") format("woff2");font-display:block}`,
+    styles.push(`@font-face{font-family:"${family}";src:url("${asset}") format("woff2");font-display:swap}`,
       baseRule, ...glyphRules.map(([rule]) => `.${selector}.${rule}`));
   }
   return styles.join('\n');

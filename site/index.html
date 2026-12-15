@@ -9,9 +9,6 @@
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <title>SIAKAD MDTA — Sistem Informasi Akademik Madrasah Diniyah</title>
   <!-- Runtime styling dependencies used by the existing application markup -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/regular/style.css">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/style.css">
 
   <style data-entry="app">
   /* ==========================================================================
@@ -281,6 +278,62 @@
     display: none;
   }
 
+  /* Header sidebar collapsed: logo asli selalu utuh, tanpa frame/border. */
+  .sidebar-brand-header { position: relative; min-width: 0; }
+  .sidebar-brand-content { min-width: 0; }
+  .brand-logo {
+    display: block;
+    object-fit: contain;
+    object-position: center;
+    background: transparent !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+  }
+  .sidebar-toggle-btn {
+    width: 32px;
+    min-width: 32px;
+    height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 32px;
+  }
+  .sidebar-desktop.collapsed > .sidebar-brand-header {
+    height: 64px;
+    padding: 0 3px;
+    justify-content: center;
+    overflow: visible;
+  }
+  .sidebar-desktop.collapsed > .sidebar-brand-header > .sidebar-brand-content {
+    width: 100%;
+    flex: 0 0 100%;
+    min-width: 0;
+    justify-content: center;
+    overflow: visible;
+  }
+  .sidebar-desktop.collapsed .brand-logo {
+    width: 38px !important;
+    height: 38px !important;
+    min-width: 38px;
+    max-width: 38px;
+    flex: 0 0 38px;
+  }
+  .sidebar-desktop.collapsed .sidebar-toggle-btn {
+    position: absolute;
+    z-index: 2;
+    top: 17px;
+    right: 2px;
+    width: 20px;
+    min-width: 20px;
+    height: 28px;
+    padding: 0;
+    flex: 0 0 20px;
+    background: rgba(4, 47, 36, 0.88);
+  }
+  .sidebar-desktop.collapsed .sidebar-toggle-btn i { font-size: 14px; }
+
   .main-wrapper {
     margin-left: var(--sidebar-width);
     transition: margin-left 0.25s cubic-bezier(0.4, 0, 0.2, 1);
@@ -330,6 +383,21 @@
     color: #FFFFFF;
     border-left: 3px solid #F59E0B;
     font-weight: 600;
+  }
+
+
+  .mobile-bottom-nav .mobile-nav-btn {
+    min-width: 0;
+    gap: 1px;
+    line-height: 1.15;
+    white-space: nowrap;
+  }
+  .mobile-bottom-nav .mobile-nav-btn.active {
+    color: var(--brand-emerald);
+    font-weight: 700;
+  }
+  .mobile-bottom-nav .mobile-nav-btn.active i {
+    transform: translateY(-1px);
   }
 
   /* Skeleton Shimmer Animation */
@@ -420,7 +488,7 @@
   const AppState = {
     token: localStorage.getItem('siakad_mdta_token') || '',
     user: null,
-    madrasah: null,
+    madrasah: (() => { try { return JSON.parse(localStorage.getItem('siakad_mdta_branding') || 'null'); } catch { return null; } })(),
     currentRoute: 'dashboard',
     sidebarCollapsed: localStorage.getItem('siakad_sidebar_collapsed') === 'true',
     darkMode: localStorage.getItem('siakad_dark_mode') === 'false',
@@ -457,10 +525,38 @@
    */
   const pendingSummaries = new Map();
 
+  let mutationRefreshTimer = null;
+  let mutationRefreshRoute = '';
+
+  function isDataMutationAction(action) {
+    // Hanya endpoint tulis; pemanggilan apiCall menjadwalkan ini setelah respons sukses.
+    const name = String(action || '');
+    return /\.(save|create|update|delete|assign|import|approve|resetPassword)$/i.test(name) ||
+      /^(reports\.(updateCatatanOrtu|compileBatch)|settings\.backup\.run|promotion\.evaluate|attendance\.rekap\.validate)$/i.test(name);
+  }
+
+  function scheduleCurrentModuleRefresh(action) {
+    if (!AppState.token || !AppState.currentRoute) return;
+    mutationRefreshRoute = AppState.currentRoute;
+    window.dispatchEvent(new CustomEvent('siakad:data-changed', {
+      detail: { action, route: mutationRefreshRoute, at: Date.now(), source: 'server-confirmed' }
+    }));
+    clearTimeout(mutationRefreshTimer);
+    mutationRefreshTimer = setTimeout(() => {
+      const route = mutationRefreshRoute;
+      if (!AppState.token || route !== AppState.currentRoute) return;
+      // Render ulang modul aktif tanpa reload dokumen/browser.
+      navigateTo(route);
+    }, 450);
+  }
+
   function apiCall(action, payload = {}) {
     if (action !== 'dashboard.summary') {
       pendingSummaries.clear();
-      return requestApi(action, payload);
+      return requestApi(action, payload).then(result => {
+        if (isDataMutationAction(action)) scheduleCurrentModuleRefresh(action);
+        return result;
+      });
     }
 
     const key = JSON.stringify([AppState.token, payload]);
@@ -512,7 +608,10 @@
           cache: 'no-store',
           signal: controller.signal
         })
-          .then(res => res.json())
+          .then(async res => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}: layanan API tidak merespons dengan benar.`);
+            return res.json();
+          })
           .then(response => {
             if (response && response.ok) {
               resolve(response.data);
@@ -550,11 +649,57 @@
     }
   }
 
+  /** Identitas visual madrasah dipakai lintas seluruh aplikasi. */
+  function getBrandLogoUrl(madrasah = AppState.madrasah || {}) {
+    const direct = madrasah.logo_uri || madrasah.logo_url || madrasah.logo_madrasah_uri || madrasah.logo_file_url || '';
+    if (direct) return String(direct);
+    const id = madrasah.logo_file_id || madrasah.logo_id || '';
+    return id ? `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w512` : '';
+  }
+
+  function brandLogoMarkup(classes = 'w-10 h-10') {
+    const url = getBrandLogoUrl();
+    const fallback = './icons/icon.svg';
+    const src = url || fallback;
+    return `<img src="${escapeHtml(src)}" alt="Logo ${escapeHtml(AppState.madrasah?.nama_madrasah || 'Madrasah')}" class="${classes} object-contain brand-logo" data-brand-logo decoding="async" referrerpolicy="no-referrer" onerror="this.onerror=null;this.src='${fallback}'">`;
+  }
+
+  function applyBranding(madrasah = AppState.madrasah) {
+    if (!madrasah || typeof madrasah !== 'object') return;
+    AppState.madrasah = { ...AppState.madrasah, ...madrasah };
+    try {
+      const safe = {
+        nama_madrasah: AppState.madrasah.nama_madrasah || '',
+        logo_file_id: AppState.madrasah.logo_file_id || '',
+        logo_uri: AppState.madrasah.logo_uri || AppState.madrasah.logo_url || AppState.madrasah.logo_madrasah_uri || AppState.madrasah.logo_file_url || ''
+      };
+      localStorage.setItem('siakad_mdta_branding', JSON.stringify(safe));
+    } catch (_) {}
+
+    const name = AppState.madrasah.nama_madrasah || 'SIAKAD MDTA';
+    document.title = `${name} — SIAKAD MDTA`;
+    const logo = getBrandLogoUrl();
+    if (logo) {
+      let favicon = document.querySelector('link[rel="icon"]');
+      if (!favicon) { favicon = document.createElement('link'); favicon.rel = 'icon'; document.head.appendChild(favicon); }
+      favicon.href = logo;
+      let apple = document.querySelector('link[rel="apple-touch-icon"]');
+      if (!apple) { apple = document.createElement('link'); apple.rel = 'apple-touch-icon'; document.head.appendChild(apple); }
+      apple.href = logo;
+      const manifest = document.querySelector('link[rel="manifest"]');
+      if (manifest) manifest.href = `/.netlify/functions/manifest?logo=${encodeURIComponent(AppState.madrasah.logo_file_id || '')}&logoUrl=${encodeURIComponent(logo)}&name=${encodeURIComponent(name)}`;
+      document.querySelectorAll('[data-brand-logo]').forEach(img => { img.src = logo; img.classList.remove('hidden'); });
+      document.querySelectorAll('.brand-logo-fallback').forEach(el => { el.outerHTML = brandLogoMarkup(el.className.replace('brand-logo-fallback', '').trim()); });
+    }
+    document.querySelectorAll('[data-brand-name]').forEach(el => { el.textContent = name; });
+  }
+
   /**
    * Inisialisasi Aplikasi saat halaman dimuat
    */
   async function initApp() {
     applyThemeMode();
+    if (AppState.madrasah) applyBranding(AppState.madrasah);
 
     const showLoginSafe = () => {
       if (typeof renderLoginView === 'function') {
@@ -574,7 +719,8 @@
 
     try {
       const userData = await apiCall('auth.me');
-      AppState.user = userData;
+      AppState.user = userData.user || userData;
+      if (userData.madrasah) applyBranding(userData.madrasah);
       if (typeof renderAppShell === 'function') {
         renderAppShell();
       }
@@ -897,30 +1043,51 @@
       });
     });
 
-    // 4 Menu Utama untuk Mobile Bottom Navigation
-    const primaryMobileMenus = menus.slice(0, 4);
+    // Navigasi mobile memakai tujuan dan label eksplisit agar tidak muncul dua label "Data".
+    const mobilePreferred = [
+      { id: 'dashboard', mobileLabel: 'Dashboard' },
+      { id: 'students', mobileLabel: 'Santri' },
+      { id: 'teachers', mobileLabel: 'Guru' },
+      { id: 'classes', mobileLabel: 'Kelas' }
+    ];
+    const primaryMobileMenus = mobilePreferred
+      .map(item => {
+        const menu = menus.find(m => m.id === item.id);
+        return menu ? { ...menu, mobileLabel: item.mobileLabel } : null;
+      })
+      .filter(Boolean);
+    // Isi slot yang belum terpakai untuk role terbatas; identitas menu tetap unik.
+    for (const menu of menus) {
+      if (primaryMobileMenus.length >= 4) break;
+      if (primaryMobileMenus.some(item => item.id === menu.id)) continue;
+      primaryMobileMenus.push({
+        ...menu,
+        mobileLabel: ({
+          academic: 'Jurnal', attendance: 'Presensi', grades: 'Nilai',
+          reports: 'Rapor', finance: 'Keuangan', settings: 'Pengaturan'
+        })[menu.id] || menu.label
+      });
+    }
     const mobileBottomHtml = primaryMobileMenus.map(m => `
-      <button type="button" data-route="${m.id}" onclick="navigateTo('${m.id}')"
-        class="mobile-nav-btn flex flex-col items-center justify-center flex-1 py-2 text-xs text-gray-500 dark:text-gray-400">
-        <i class="ph ${m.icon} text-xl mb-0.5"></i>
-        <span class="truncate max-w-[72px]">${escapeHtml(m.label.split(' ')[0])}</span>
+      <button type="button" data-route="${m.id}" onclick="navigateTo('${m.id}')" aria-label="${escapeHtml(m.label)}"
+        class="mobile-nav-btn flex flex-col items-center justify-center flex-1 min-w-0 py-2 text-xs text-gray-500 dark:text-gray-400">
+        <i class="ph ${m.icon} text-xl mb-0.5" aria-hidden="true"></i>
+        <span class="truncate max-w-[72px]">${escapeHtml(m.mobileLabel)}</span>
       </button>
     `).join('');
 
     root.innerHTML = `
       <!-- DESKTOP SIDEBAR -->
       <aside id="desktop-sidebar" class="sidebar-desktop ${AppState.sidebarCollapsed ? 'collapsed' : ''} no-print">
-        <div class="flex items-center justify-between px-4 h-16 border-b border-white/10 shrink-0">
-          <div class="flex items-center gap-3 overflow-hidden">
-            <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center text-emerald-950 font-extrabold shadow shrink-0">
-              <i class="ph-fill ph-mosque text-xl"></i>
-            </div>
+        <div class="sidebar-brand-header flex items-center justify-between px-4 h-16 border-b border-white/10 shrink-0">
+          <div class="sidebar-brand-content flex items-center gap-3 overflow-hidden">
+            ${brandLogoMarkup('w-9 h-9 shrink-0')}
             <div class="brand-text overflow-hidden">
-              <div class="font-bold text-sm tracking-wide text-white truncate">SIAKAD MDTA</div>
-              <div class="text-[11px] text-amber-300 truncate">Diniyah Takmiliyah</div>
+              <div class="font-bold text-sm tracking-wide text-white truncate" data-brand-name>${escapeHtml(AppState.madrasah?.nama_madrasah || 'SIAKAD MDTA')}</div>
+              <div class="text-[11px] text-amber-300 truncate">Sistem Informasi Akademik</div>
             </div>
           </div>
-          <button type="button" onclick="toggleDesktopSidebar()" class="p-1.5 rounded-lg hover:bg-white/10 text-emerald-200" title="Ciutkan Menu">
+          <button type="button" onclick="toggleDesktopSidebar()" class="sidebar-toggle-btn p-1.5 rounded-lg hover:bg-white/10 text-emerald-200" title="Ciutkan / Perluas Menu">
             <i class="ph ph-list text-lg"></i>
           </button>
         </div>
@@ -942,9 +1109,7 @@
         <!-- TOPBAR HEADER -->
         <header class="topbar-header sticky top-0 z-30 h-16 px-4 lg:px-6 flex items-center justify-between border-b border-[var(--border-color)] bg-[var(--bg-surface)]/95 backdrop-blur no-print">
           <div class="flex items-center gap-3">
-            <div class="lg:hidden w-8 h-8 rounded-lg bg-emerald-800 text-amber-400 flex items-center justify-center">
-              <i class="ph-fill ph-mosque text-lg"></i>
-            </div>
+            <div class="lg:hidden">${brandLogoMarkup('w-8 h-8')}</div>
             <div>
               <h1 id="topbar-page-title" class="text-base lg:text-lg font-bold tracking-tight">Dashboard</h1>
               <p class="text-[11px] text-[var(--text-muted)] hidden sm:block">Sistem Informasi Akademik Madrasah Diniyah Takmiliyah Awaliyah</p>
@@ -1138,12 +1303,10 @@
         <div class="islamic-pattern-bg lg:w-5/12 p-8 lg:p-12 text-white flex flex-col justify-between relative overflow-hidden">
           <div class="flex items-center justify-between z-10">
             <div class="flex items-center gap-3">
-              <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center text-emerald-950 shadow-lg">
-                <i class="ph-fill ph-mosque text-2xl"></i>
-              </div>
+              ${brandLogoMarkup('w-11 h-11')}
               <div>
-                <div class="font-extrabold text-lg tracking-wide">SIAKAD MDTA</div>
-                <div class="text-xs text-amber-300 font-medium">Kementerian Agama RI</div>
+                <div class="font-extrabold text-lg tracking-wide" data-brand-name>${escapeHtml(AppState.madrasah?.nama_madrasah || 'SIAKAD MDTA')}</div>
+                <div class="text-xs text-amber-300 font-medium">Sistem Informasi Akademik</div>
               </div>
             </div>
             <button type="button" onclick="toggleDarkMode()" class="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-amber-300 transition" title="Ganti Tema">
@@ -1264,7 +1427,8 @@
       const data = await apiCall('auth.login', { username, password });
       AppState.token = data.token;
       AppState.user = data.user;
-      AppState.madrasah = data.madrasah;
+      AppState.madrasah = data.madrasah || AppState.madrasah;
+      if (AppState.madrasah) applyBranding(AppState.madrasah);
       localStorage.setItem('siakad_mdta_token', data.token);
 
       showToast(`Selamat datang, ${data.user.nama_lengkap}!`, 'success');
@@ -1290,6 +1454,7 @@
 
     try {
       const data = await apiCall('dashboard.summary', AppState.filters);
+      if (data.madrasah) applyBranding(data.madrasah);
       if (!container.isConnected) return;
       if (data.role === 'WALI_SANTRI') {
         renderWaliSantriDashboardView(container, data);
@@ -6291,6 +6456,7 @@
 
   async function renderMadrasahSettingsTab(body) {
     const m = await apiCall('settings.madrasah.get');
+    if (m) applyBranding(m);
     body.innerHTML = `
       <div class="app-card p-6">
         <h3 class="font-bold text-base mb-1">Identitas &amp; Kop Dokumen Madrasah</h3>
@@ -6412,6 +6578,8 @@
         logo_file_id: logoId,
         ttd_kepala_id: ttdId
       });
+      AppState.madrasah = { ...(AppState.madrasah || {}), nama_madrasah: document.getElementById('mdr-nama').value, logo_file_id: logoId, ...(logoFile ? { logo_uri: '', logo_url: '', logo_madrasah_uri: '', logo_file_url: '' } : {}) };
+      applyBranding(AppState.madrasah);
       showToast(res.message, 'success');
     } finally {
       btn.disabled = false;
